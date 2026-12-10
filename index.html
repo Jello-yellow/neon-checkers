@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Neon Checkers // Single Player, LAN &amp; Internet</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230f172a'/%3E%3Ccircle cx='16' cy='16' r='9' fill='%23e11d48' stroke='%23fda4af' stroke-width='2'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<div id="app">
+
+  <!-- ===================== LOBBY ===================== -->
+  <section id="lobbyScreen" class="screen">
+    <div class="lobby-frame">
+      <header class="lobby-header">
+        <div class="title-box">
+          <h1>NEON CHECKERS</h1>
+          <p class="subtitle">SINGLE PLAYER &nbsp;&middot;&nbsp; LOCAL WI-FI &nbsp;&middot;&nbsp; INTERNET</p>
+        </div>
+        <div class="header-actions">
+          <button id="friendsBtn" type="button" class="btn dark purple-text">FRIENDS</button>
+          <button id="soundBtn" type="button" class="btn dark">&#128266; Sound: ON</button>
+        </div>
+      </header>
+      <div class="hr"></div>
+
+      <div class="lobby-grid">
+        <div class="lobby-col">
+          <!-- SINGLE PLAYER -->
+          <div class="card">
+            <div class="card-accent green"></div>
+            <div class="card-head">
+              <h2 class="green-text">SINGLE PLAYER</h2>
+              <p class="card-sub">Play against the computer.</p>
+            </div>
+            <div class="card-body">
+              <div id="diffRow" class="diff-row"></div>
+              <button id="startAiBtn" type="button" class="btn green wide big">START VS AI</button>
+            </div>
+          </div>
+
+          <!-- INTERNET PLAY -->
+          <div class="card">
+            <div class="card-accent purple"></div>
+            <div class="card-head">
+              <h2 class="purple-text">INTERNET PLAY</h2>
+              <p class="card-sub">Play with a friend on another network. One player hosts.</p>
+            </div>
+            <div class="card-body">
+              <button id="onlineHostBtn" type="button" class="btn purple wide big">HOST INTERNET GAME (PLAY AS RED)</button>
+
+              <div class="hr-in"></div>
+              <p class="mini-label">JOIN A FRIEND'S GAME</p>
+              <p class="hint">Paste your friend's share address or a local host code.</p>
+              <div class="row top">
+                <textarea id="joinEntry" class="entry code-entry" rows="2" spellcheck="false" placeholder="NCF#... or NC-LAN#..."></textarea>
+                <button id="joinBtn" type="button" class="btn cyan">JOIN GAME</button>
+              </div>
+
+              <div class="hr-in"></div>
+              <p class="mini-label">YOUR SHARE ADDRESS</p>
+              <div class="row top">
+                <textarea id="shareEntry" class="entry code-entry muted-text" rows="2" readonly spellcheck="false">Host an internet game to get an address</textarea>
+                <button id="copyBtn" type="button" class="btn grey" disabled>COPY</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="lobby-col">
+          <!-- PROFILE -->
+          <div class="card">
+            <div class="card-accent lavender"></div>
+            <div class="card-head">
+              <h2 class="lavender-text">PLAYER PROFILE</h2>
+              <p class="card-sub">Your name and match record.</p>
+            </div>
+            <div class="card-body">
+              <div class="row">
+                <input id="nameEntry" class="entry" type="text" maxlength="20" spellcheck="false">
+                <button id="saveNameBtn" type="button" class="btn purple">SAVE</button>
+              </div>
+              <p id="profileStats" class="stats-text">0 games &middot; 0 wins &middot; 0 losses &middot; 0%</p>
+              <p id="profileId" class="id-text">ID &mdash;</p>
+              <button id="lastOpponentBtn" type="button" class="btn purple wide hidden"></button>
+            </div>
+          </div>
+
+          <!-- LOCAL WI-FI -->
+          <div class="card">
+            <div class="card-accent blue"></div>
+            <div class="card-head">
+              <h2 class="blue-text">LOCAL WI-FI</h2>
+              <p class="card-sub">Games on the same network.</p>
+            </div>
+            <div class="card-body">
+              <p class="mini-label" id="localIpLabel">Your IP: 127.0.0.1</p>
+              <div id="hostList" class="host-list"></div>
+              <div class="row">
+                <button id="joinSelectedBtn" type="button" class="btn cyan wide">JOIN SELECTED</button>
+                <button id="refreshBtn" type="button" class="btn grey">REFRESH</button>
+              </div>
+              <button id="lanHostBtn" type="button" class="btn red wide big">HOST LAN GAME (PLAY AS RED)</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="status-card">
+        <span id="statusText">Scanning Wi-Fi for local games...</span>
+        <button id="stopHostBtn" type="button" class="btn grey hidden">STOP</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===================== GAME ===================== -->
+  <section id="gameScreen" class="screen hidden">
+    <div class="game-main">
+      <canvas id="boardCanvas" width="576" height="576" aria-label="Checkers board"></canvas>
+
+      <aside class="side">
+        <h2 id="modeLabel" class="mode-label"></h2>
+        <p id="turnLabel" class="turn-label"></p>
+
+        <button id="addFriendBtn" type="button" class="btn purple wide hidden">ADD FRIEND</button>
+        <div id="eventLabel" class="event-box">Match started!</div>
+
+        <div class="legend">
+          <span class="swatch move-swatch"></span>
+          <span class="legend-text green-soft">Move</span>
+          <span class="swatch cap-swatch"></span>
+          <span class="legend-text orange-soft">Capture Jump</span>
+        </div>
+
+        <button id="endChainBtn" type="button" class="btn orange wide hidden">&#9209; END MULTI-JUMP (PASS TURN)</button>
+
+        <h3 class="side-heading">POWER-UP TILES</h3>
+        <div id="powerupList" class="powerup-list"></div>
+
+        <div id="chatBox" class="chat-box hidden">
+          <h3 class="side-heading blue-text">MATCH CHAT</h3>
+          <div class="chat-inner">
+            <div id="chatLog" class="chat-log"></div>
+            <div class="chat-row">
+              <input id="chatEntry" class="entry" type="text" maxlength="200" autocomplete="off">
+              <button id="sendChatBtn" type="button" class="btn cyan">SEND</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="side-controls">
+          <div class="control-row">
+            <button id="rematchBtn" type="button" class="btn cyan wide">&#128260; REMATCH</button>
+            <button id="muteBtn" type="button" class="btn dark">&#128266; ON</button>
+          </div>
+          <button id="backBtn" type="button" class="btn grey wide">&#8592; BACK TO MENU</button>
+        </div>
+      </aside>
+    </div>
+  </section>
+
+  <!-- ===================== FRIENDS WINDOW ===================== -->
+  <div id="friendsBackdrop" class="modal-backdrop hidden">
+    <div class="modal friends-modal" role="dialog" aria-modal="true" aria-labelledby="friendsTitle">
+      <div class="friends-head">
+        <h2 id="friendsTitle" class="lavender-text">FRIENDS</h2>
+        <p class="card-sub">Players you have faced. Pick one to challenge.</p>
+      </div>
+      <div class="hr"></div>
+      <div class="friends-body">
+        <div id="friendsList" class="friends-list"></div>
+        <p id="friendDetails" class="friend-details"></p>
+        <div class="address-row">
+          <label class="mini-label" for="friendAddress">ADDRESS</label>
+          <input id="friendAddress" class="entry" type="text" spellcheck="false" disabled>
+          <button id="saveAddressBtn" type="button" class="btn grey" disabled>SAVE</button>
+        </div>
+        <div class="friends-buttons">
+          <button id="challengeBtn" type="button" class="btn green wide" disabled>CHALLENGE</button>
+          <button id="removeFriendBtn" type="button" class="btn danger" disabled>REMOVE</button>
+          <button id="closeFriendsBtn" type="button" class="btn grey">CLOSE</button>
+        </div>
+        <p class="hint">CHALLENGE connects directly. Your friend must be hosting at the saved address.</p>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===================== DIALOG ===================== -->
+  <div id="modalBackdrop" class="modal-backdrop hidden">
+    <div class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle">
+      <h2 id="modalTitle">Message</h2>
+      <p id="modalText"></p>
+      <div id="modalButtons" class="modal-buttons"></div>
+    </div>
+  </div>
+
+</div>
+
+<script src="js/core.js"></script>
+<script src="js/engine.js"></script>
+<script src="js/net.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>

@@ -3,8 +3,8 @@ from tkinter import messagebox
 import socket
 import threading
 import json
+import hashlib
 import random
-import secrets
 import time
 import copy
 import sys
@@ -66,7 +66,7 @@ class PlayerProfile:
         self.name = self.sanitize_name(socket.gethostname()) or "Player"
         self.created = int(time.time())
         self.stats = {key: 0 for key in self.STAT_KEYS}
-        self.friend_code = self.new_friend_code()
+        self.friend_code = self.stable_friend_code(self.id)
         self.friends = []
         loaded = self.load()
         if loaded or not os.path.exists(self.path):
@@ -80,10 +80,27 @@ class PlayerProfile:
         return clean[:20]
 
     @staticmethod
-    def new_friend_code():
+    def stable_friend_code(seed):
+        """Build a code from the stable profile id.
+
+        The code does not change when the profile file cannot be written, so a
+        saved friend address keeps working after a restart.
+        """
+        digest = hashlib.sha256(str(seed).encode("utf-8")).digest()
         return "".join(
-            secrets.choice(JOIN_CODE_ALPHABET) for _ in range(JOIN_CODE_LENGTH)
+            JOIN_CODE_ALPHABET[byte % len(JOIN_CODE_ALPHABET)]
+            for byte in digest[:JOIN_CODE_LENGTH]
         )
+
+    def ensure_friend_code(self):
+        """Keep the share code stable and save it when possible."""
+        code = str(self.friend_code or "").strip().upper()
+        if len(code) != JOIN_CODE_LENGTH or any(
+            ch not in JOIN_CODE_ALPHABET for ch in code
+        ):
+            code = self.stable_friend_code(self.id)
+        self.friend_code = code
+        return self.save()
 
     @staticmethod
     def normalize_friend(entry):
@@ -133,6 +150,8 @@ class PlayerProfile:
         code = str(data.get("friend_code") or "").strip().upper()
         if len(code) == JOIN_CODE_LENGTH and all(ch in JOIN_CODE_ALPHABET for ch in code):
             self.friend_code = code
+        else:
+            self.friend_code = self.stable_friend_code(self.id)
         friends = {}
         raw_friends = data.get("friends")
         if isinstance(raw_friends, list):
@@ -248,7 +267,12 @@ class PlayerProfile:
         return 100.0 * self.stats["wins"] / self.stats["games"]
 
     def network_info(self):
-        return {"id": self.id, "name": self.name, "schema": self.schema}
+        return {
+            "id": self.id,
+            "name": self.name,
+            "schema": self.schema,
+            "friend_code": self.friend_code,
+        }
 
 
 POWERUPS = {
@@ -384,6 +408,19 @@ def split_share_target(text):
     if not parsed:
         return None
     return parsed[0], parsed[1], code
+
+
+def online_challenge_allowed(
+    host_code, client_code, target_id, host_id, client_id, known_guest
+):
+    """Accept a saved friend even when the host share code changed."""
+    if client_code and host_code and client_code == host_code:
+        return True
+    if target_id and host_id and target_id == host_id:
+        return True
+    if client_id and known_guest:
+        return True
+    return False
 
 
 def is_local_address(host):
@@ -744,6 +781,7 @@ class ModernCheckersLAN:
         self.last_opponent = {}
         self.pending_remote_address = ""
         self.pending_challenge_name = ""
+        self.pending_challenge_id = ""
         self.friends_window = None
         self.friend_btn = None
         self.mode = None  # "AI", "LAN", or "ONLINE"
@@ -1045,6 +1083,12 @@ class ModernCheckersLAN:
         if address:
             detail = f"{name}  ·  {mode}  ·  last played {when}\nSaved address: {address}"
             self.challenge_btn.config(state="normal")
+        elif str(friend.get("mode") or "").upper() == "LAN":
+            detail = (
+                f"{name}  ·  {mode}  ·  last played {when}\n"
+                f"No saved address. CHALLENGE will look for {name} on this network."
+            )
+            self.challenge_btn.config(state="normal")
         else:
             detail = (
                 f"{name}  ·  {mode}  ·  last played {when}\n"
@@ -1104,13 +1148,27 @@ class ModernCheckersLAN:
             return
         friend = self.friend_rows[selection[0]]
         address = (friend.get("address") or "").strip()
+        friend_id = str(friend.get("id") or "").strip()
+        if (friend.get("mode") or "").upper() == "LAN" and friend_id:
+            for ip, entry in list(self.discovered_hosts.items()):
+                if len(entry) >= 3 and entry[2] == friend_id:
+                    address = format_host_port(ip, TCP_PORT)
+                    break
         parsed = split_share_target(address)
         name = friend.get("name") or "Friend"
         if not parsed:
-            messagebox.showinfo(
-                "Challenge",
-                f"No usable address is saved for {name}. Paste the address {name} sends you above."
-            )
+            if str(friend.get("mode") or "").upper() == "LAN":
+                messagebox.showinfo(
+                    "Challenge",
+                    f"Could not find {name} on this network. "
+                    f"Ask {name} to host, then try again."
+                )
+            else:
+                messagebox.showinfo(
+                    "Challenge",
+                    f"No usable address is saved for {name}. "
+                    f"Paste the address {name} sends you above."
+                )
             return
         if self.is_host and self.mode in ("LAN", "ONLINE"):
             if not messagebox.askyesno(
@@ -1124,7 +1182,10 @@ class ModernCheckersLAN:
             self.close_friends()
         self.root.deiconify()
         self.root.lift()
-        self.connect_to_host(*parsed, challenge_name=name)
+        self.connect_to_host(
+            *parsed, challenge_name=name,
+            challenge_target_id=str(friend.get("id") or "")
+        )
         self.status_label.config(text=f"Challenging {name}...")
 
     def remove_selected_friend(self):
@@ -1165,6 +1226,7 @@ class ModernCheckersLAN:
     def setup_lobby(self):
         self.mode = None
         self.pending_challenge_name = ""
+        self.pending_challenge_id = ""
         self.stop_network()
         self.clear_window()
 
@@ -1442,7 +1504,8 @@ class ModernCheckersLAN:
                 if msg.get("game") == "NEON_CHECKERS_HOST":
                     ip = addr[0]
                     host_name = msg.get("host", "Player")
-                    self.discovered_hosts[ip] = (host_name, time.time())
+                    host_pid = str(msg.get("pid") or "")
+                    self.discovered_hosts[ip] = (host_name, time.time(), host_pid)
                     self.root.after(0, self.refresh_host_list)
             except socket.timeout:
                 continue
@@ -1454,7 +1517,10 @@ class ModernCheckersLAN:
         if not self.discovering:
             return
         now = time.time()
-        expired = [ip for ip, (_, ts) in self.discovered_hosts.items() if now - ts > 4.5]
+        expired = [
+            ip for ip, entry in self.discovered_hosts.items()
+            if now - entry[1] > 4.5
+        ]
         if expired:
             for ip in expired:
                 del self.discovered_hosts[ip]
@@ -1466,7 +1532,8 @@ class ModernCheckersLAN:
             return
         selected_idx = self.host_listbox.curselection()
         self.host_listbox.delete(0, tk.END)
-        for ip, (name, _) in self.discovered_hosts.items():
+        for ip, entry in self.discovered_hosts.items():
+            name = entry[0]
             self.host_listbox.insert(tk.END, f"{name}  |  {ip}")
         if selected_idx and selected_idx[0] < self.host_listbox.size():
             self.host_listbox.selection_set(selected_idx[0])
@@ -1606,9 +1673,8 @@ class ModernCheckersLAN:
     def start_online_host(self):
         self.sfx.play("select")
         self.stop_network()
-        self.online_code = str(getattr(self.profile, "friend_code", "") or "")
-        if len(self.online_code) != JOIN_CODE_LENGTH:
-            self.online_code = self.profile.new_friend_code()
+        self.profile.ensure_friend_code()
+        self.online_code = self.profile.friend_code
         self.rejected = False
         self.mode = "ONLINE"
         self.is_host = True
@@ -1810,9 +1876,19 @@ class ModernCheckersLAN:
                 if not hello or hello.get("type") != "HELLO":
                     self.close_connection()
                     continue
+                info = hello.get("profile")
+                if not isinstance(info, dict):
+                    info = {}
+                client_id = str(info.get("id") or "").strip()
+                target_id = str(hello.get("target_id") or "").strip()
+                saved_challenge = bool(target_id) and target_id == self.profile.id
+                known_guest = bool(client_id) and self.profile.is_friend(client_id)
                 if self.mode == "ONLINE":
                     client_code = str(hello.get("code") or "").strip().upper()
-                    if client_code != self.online_code:
+                    if not online_challenge_allowed(
+                        self.online_code, client_code, target_id,
+                        self.profile.id, client_id, known_guest
+                    ):
                         self.send_data({
                             "type": "REJECT",
                             "reason": "Wrong share code. Get the address from the host again."
@@ -1820,10 +1896,6 @@ class ModernCheckersLAN:
                         time.sleep(0.15)
                         self.close_connection()
                         continue
-
-                info = hello.get("profile")
-                if not isinstance(info, dict):
-                    info = {}
                 self.opponent_name = PlayerProfile.sanitize_name(info.get("name")) or "Player 2"
                 self.opponent_profile = info
                 self.opponent_address = ""
@@ -1896,12 +1968,16 @@ class ModernCheckersLAN:
             return
         self.connect_to_host(*parsed)
 
-    def connect_to_host(self, host_ip, port=TCP_PORT, code=None, challenge_name=""):
+    def connect_to_host(
+        self, host_ip, port=TCP_PORT, code=None, challenge_name="",
+        challenge_target_id=""
+    ):
         self.sfx.play("select")
         self.stop_network()
         self.join_code = (code or "").strip().upper() or None
         self.rejected = False
         self.pending_challenge_name = challenge_name or ""
+        self.pending_challenge_id = str(challenge_target_id or "").strip()
         self.opponent_profile = {}
         self.opponent_address = ""
         self.pending_remote_address = format_host_port(host_ip, port)
@@ -1924,6 +2000,7 @@ class ModernCheckersLAN:
                 text=f"Could not reach {challenge}. Ask them to host and share an address."
             )
             self.pending_challenge_name = ""
+            self.pending_challenge_id = ""
         else:
             messagebox.showerror("Connection Error", message)
             self.status_label.config(text="Connection failed.")
@@ -1934,7 +2011,8 @@ class ModernCheckersLAN:
             self.send_data({
                 "type": "HELLO",
                 "profile": self.profile.network_info(),
-                "code": self.join_code
+                "code": self.join_code,
+                "target_id": self.pending_challenge_id
             })
             self.receive_loop()
         except Exception as e:
@@ -1979,6 +2057,7 @@ class ModernCheckersLAN:
                 reason += f" The saved address for {challenge} may be out of date."
             messagebox.showerror("Join Failed", reason)
             self.pending_challenge_name = ""
+            self.pending_challenge_id = ""
             self.setup_lobby()
             return
         if mtype == "INIT":
@@ -1989,9 +2068,22 @@ class ModernCheckersLAN:
             if not isinstance(info, dict):
                 info = {}
             self.opponent_profile = info
-            self.opponent_address = self.pending_remote_address
+            raw_address = self.pending_remote_address or ""
+            base_address, _, saved_code = raw_address.partition("#")
+            host_code = str(info.get("friend_code") or "").strip().upper()
+            if base_address:
+                if self.mode == "ONLINE":
+                    code = host_code or saved_code.strip().upper()
+                    self.opponent_address = (
+                        f"{base_address}#{code}" if code else base_address
+                    )
+                else:
+                    self.opponent_address = base_address
+            else:
+                self.opponent_address = ""
             self.pending_remote_address = ""
             self.pending_challenge_name = ""
+            self.pending_challenge_id = ""
             self.opponent_name = PlayerProfile.sanitize_name(info.get("name")) or "Host"
             self.selected = None
             self.chain_piece = None
